@@ -105,6 +105,7 @@ def read_rows(fs, fields, itimes, ilat0, nlat, nlat_g, nlon_g, batch_size=512):
         batch_size : number of concurrent HTTP range requests
     Returns:
         out : dict {name: np.ndarray(nt, nlev, nlat, nlon_g)}
+        nbytes : number of bytes downloaded
     """
 
     row_bytes = nlon_g * 4
@@ -167,6 +168,7 @@ def read_rows(fs, fields, itimes, ilat0, nlat, nlat_g, nlon_g, batch_size=512):
 
     # 3. Fetch only the needed blocks, decode, and cut out the latitude rows.
     datas = fs.cat_ranges(req_paths, req_starts, req_ends, on_error='raise', batch_size=batch_size)
+    nbytes = sum(len(h) for h in heads if isinstance(h, bytes)) + sum(len(d) for d in datas)
     for data, (name, t, lev, header, s, e, nblocks, blocks) in zip(datas, req_meta):
         if blocks is None:
             buf = data
@@ -176,4 +178,4 @@ def read_rows(fs, fields, itimes, ilat0, nlat, nlat_g, nlon_g, batch_size=512):
             buf = buf[s - b0 * blocksize : e - b0 * blocksize]
         out[name][t, lev] = np.frombuffer(buf, np.float32).reshape(nlat, nlon_g)
 
-    return out
+    return out, nbytes

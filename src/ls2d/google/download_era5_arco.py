@@ -86,6 +86,15 @@ _vars_sfc = {
 }
 
 
+def _log_progress(label, done, total, nbytes, t_start):
+    """
+    Log download progress: `done` out of `total` steps, downloaded volume, throughput, and estimated time left.
+    """
+    elapsed = time.perf_counter() - t_start
+    eta = datetime.timedelta(seconds=round(elapsed / done * (total - done)))
+    logger.info(f'{label}: {done}/{total} h, {nbytes / 1e9:.2f} GB, {nbytes / 1e6 / elapsed:.0f} MB/s, ETA {eta}')
+
+
 def _open_metadata(store):
     """
     Open ARCO store for coordinates and attributes only; no data is read through xarray/zarr.
@@ -214,7 +223,12 @@ def download_era5_arco(settings, batch_size=512):
     arco_ds = {**{name: ds_ml for name in _vars_ml}, **{name: ds_sl for name in {**_vars_pl, **_vars_sfc}}}
     short_names = {**_vars_ml, **_vars_pl, **_vars_sfc}
 
-    for date, era_dir, era_file in download_dates:
+    # Progress over all days to download.
+    t_all = time.perf_counter()
+    nbytes_all = 0
+    nhours_all = 24 * len(download_dates)
+
+    for iday, (date, era_dir, era_file) in enumerate(download_dates):
         logger.info(f'Downloading ERA5 (Google ARCO) for {date:%Y-%m-%d}')
 
         if not os.path.exists(era_dir):
@@ -232,9 +246,12 @@ def download_era5_arco(settings, batch_size=512):
 
         t_start = time.perf_counter()
         for n, it in enumerate(itimes):
-            rows = read_rows(fs, fields, [it], ilat0, nlat, lats.size, lons.size, batch_size)
+            rows, nbytes = read_rows(fs, fields, [it], ilat0, nlat, lats.size, lons.size, batch_size)
             for name in data:
                 data[name][n] = rows[name][0][:, :, ilon]
+
+            nbytes_all += nbytes
+            _log_progress(f'{date:%Y-%m-%d} {n:02d} UTC', 24 * iday + n + 1, nhours_all, nbytes_all, t_all)
 
         # Create combined dataset and save to NetCDF.
         variables = {}
@@ -346,8 +363,12 @@ def download_era5_arco_set(
     # Read multiple time steps per call, so that one call fills about one batch of requests.
     t_start = time.perf_counter()
     nt = max(1, batch_size // len(variables))
+    nbytes_all = 0
     for t0 in range(0, times.size, nt):
-        rows = read_rows(fs, fields, itimes[t0 : t0 + nt], ilat0, nlat, lats.size, lons.size, batch_size)
+        rows, nbytes = read_rows(fs, fields, itimes[t0 : t0 + nt], ilat0, nlat, lats.size, lons.size, batch_size)
+        nbytes_all += nbytes
+        label = f'{times[t0].astype("datetime64[h]")} UTC'
+        _log_progress(label, min(t0 + nt, times.size), times.size, nbytes_all, t_start)
         for name in variables:
             data[name][t0 : t0 + nt] = rows[name][:, 0][:, :, ilon]
 
